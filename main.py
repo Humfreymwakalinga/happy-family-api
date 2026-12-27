@@ -17,8 +17,8 @@ from sqlalchemy import Enum as SAEnum, Integer, String, create_engine, func
 from sqlalchemy.orm import Session, declarative_base, relationship
 from sqlalchemy.orm import sessionmaker
 
-engine = create_engine("sqlite:///./mfuko_kikundi.db",
-                       connect_args={"check_same_thread": False})
+DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./mfuko_kikundi.db")
+engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 Base = declarative_base()
 SECRET = os.environ.get("APP_SECRET", "badilisha-hii-kwenye-server")

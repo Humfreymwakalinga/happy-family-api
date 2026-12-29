@@ -277,7 +277,7 @@ def login(payload: LoginIn, request: Request,
         raise HTTPException(429, "Jaribu tena baada ya dakika 15.")
     member = db.query(Member).filter(
         Member.phone == payload.phone).first()
-        if not member:
+            if not member:
         record_attempt(db, payload.phone, request, False, "Namba haipo")
         raise HTTPException(401, "Namba au PIN si sahihi.")
     if not check_pin(payload.pin, member.pin_hash):

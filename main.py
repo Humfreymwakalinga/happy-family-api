@@ -277,8 +277,11 @@ def login(payload: LoginIn, request: Request,
         raise HTTPException(429, "Jaribu tena baada ya dakika 15.")
     member = db.query(Member).filter(
         Member.phone == payload.phone).first()
-    if not member or not check_pin(payload.pin, member.pin_hash):
-        record_attempt(db, payload.phone, request, False, "pin_mbaya")
+        if not member:
+        record_attempt(db, payload.phone, request, False, "Namba haipo")
+        raise HTTPException(401, "Namba au PIN si sahihi.")
+    if not check_pin(payload.pin, member.pin_hash):
+        record_attempt(db, payload.phone, request, False, "PIN imekosewa")
         raise HTTPException(401, "Namba au PIN si sahihi.")
     record_attempt(db, payload.phone, request, True, "ok")
     return {"token": make_token(member.id), "member_id": member.id,
@@ -459,3 +462,147 @@ def export_csv(group_id: int,
     return StreamingResponse(iter([output.getvalue()]),
                              media_type="text/csv",
                              headers=headers)
+
+# ===== NYONGEZA MPYA =====
+import shutil
+import uuid
+from fastapi import File, UploadFile
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect, text
+
+UPLOAD_DIR = "uploads"
+os.makedirs(f"{UPLOAD_DIR}/events", exist_ok=True)
+os.makedirs(f"{UPLOAD_DIR}/avatars", exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+class GroupSetting(Base):
+    __tablename__ = "group_settings"
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)
+    key = Column(String, nullable=False)
+    value = Column(String, nullable=False)
+
+class Event(Base):
+    __tablename__ = "events"
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)
+    title = Column(String, nullable=False)
+    description = Column(String, nullable=True)
+    event_type = Column(String, default="sherehe")
+    event_date = Column(String, nullable=True)
+    image_url = Column(String, nullable=True)
+    created_by = Column(Integer, ForeignKey("members.id"), nullable=False)
+    created_at = Column(DateTime,
+                        default=lambda: datetime.now(timezone.utc))
+
+GroupSetting.__table__.create(bind=engine, checkfirst=True)
+Event.__table__.create(bind=engine, checkfirst=True)
+
+_insp = inspect(engine)
+_member_cols = [c["name"] for c in _insp.get_columns("members")]
+if "avatar_url" not in _member_cols:
+    with engine.begin() as _conn:
+        _conn.execute(text(
+            "ALTER TABLE members ADD COLUMN avatar_url VARCHAR"))
+
+class EventCreate(BaseModel):
+    title: str
+    description: Optional[str] = None
+    event_type: str = "sherehe"
+    event_date: Optional[str] = None
+
+def save_image(file, folder):
+    allowed = {"image/jpeg", "image/png", "image/webp"}
+    if file.content_type not in allowed:
+        raise HTTPException(400, "Tumia JPEG, PNG, au WEBP pekee.")
+    ext = os.path.splitext(file.filename or "")[1].lower() or ".jpg"
+    filename = uuid.uuid4().hex + ext
+    path = os.path.join(UPLOAD_DIR, folder, filename)
+    with open(path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+    return f"/uploads/{folder}/{filename}"
+
+@app.get("/groups/{group_id}/settings")
+def get_settings(group_id: int, actor=Depends(get_current_member),
+                 db: Session = Depends(get_db)):
+    check_group(actor, group_id)
+    rows = db.query(GroupSetting).filter(
+        GroupSetting.group_id == group_id).all()
+    return {r.key: r.value for r in rows}
+
+@app.put("/groups/{group_id}/settings")
+def update_settings(group_id: int, payload: dict,
+                    actor=Depends(require_roles([RoleEnum.admin])),
+                    db: Session = Depends(get_db)):
+    check_group(actor, group_id)
+    for key, value in payload.items():
+        row = db.query(GroupSetting).filter(
+            GroupSetting.group_id == group_id,
+            GroupSetting.key == key).first()
+        if row:
+            row.value = str(value)
+        else:
+            db.add(GroupSetting(group_id=group_id, key=key,
+                                value=str(value)))
+    log_audit(db, group_id, actor.id, "UPDATE_SETTINGS",
+              ",".join(payload.keys()))
+    db.commit()
+    rows = db.query(GroupSetting).filter(
+        GroupSetting.group_id == group_id).all()
+    return {r.key: r.value for r in rows}
+
+@app.post("/events")
+def create_event(payload: EventCreate,
+                 actor=Depends(require_roles(
+                     [RoleEnum.treasurer, RoleEnum.admin])),
+                 db: Session = Depends(get_db)):
+    event = Event(group_id=actor.group_id, title=payload.title,
+                  description=payload.description,
+                  event_type=payload.event_type,
+                  event_date=payload.event_date,
+                  created_by=actor.id)
+    db.add(event)
+    db.flush()
+    log_audit(db, actor.group_id, actor.id, "CREATE_EVENT", event.title)
+    db.commit()
+    return {"id": event.id, "title": event.title,
+            "event_type": event.event_type,
+            "event_date": event.event_date,
+            "image_url": event.image_url}
+
+@app.get("/groups/{group_id}/events")
+def list_events(group_id: int, actor=Depends(get_current_member),
+                db: Session = Depends(get_db)):
+    check_group(actor, group_id)
+    rows = db.query(Event).filter(
+        Event.group_id == group_id).order_by(
+        Event.created_at.desc()).all()
+    return [{"id": e.id, "title": e.title,
+             "description": e.description,
+             "event_type": e.event_type,
+             "event_date": e.event_date,
+             "image_url": e.image_url,
+             "created_at": e.created_at} for e in rows]
+
+@app.post("/events/{event_id}/image")
+def upload_event_image(event_id: int, file: UploadFile = File(...),
+                       actor=Depends(require_roles(
+                           [RoleEnum.treasurer, RoleEnum.admin])),
+                       db: Session = Depends(get_db)):
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(404, "Tukio halijapatikana.")
+    check_group(actor, event.group_id)
+    event.image_url = save_image(file, "events")
+    db.commit()
+    return {"event_id": event.id, "image_url": event.image_url}
+
+@app.post("/users/me/avatar")
+def upload_avatar(file: UploadFile = File(...),
+                  actor=Depends(get_current_member),
+                  db: Session = Depends(get_db)):
+    with engine.begin() as conn:
+        conn.execute(text(
+            "UPDATE members SET avatar_url = :url WHERE id = :id"),
+            {"url": save_image(file, "avatars"), "id": actor.id})
+    return {"member_id": actor.id}

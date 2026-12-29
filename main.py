@@ -265,7 +265,6 @@ def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
     db.commit()
     return {"group_id": group.id, "admin_id": admin.id,
             "token": make_token(admin.id)}
-
 @app.post("/login")
 def login(payload: LoginIn, request: Request,
           db: Session = Depends(get_db)):
@@ -273,21 +272,20 @@ def login(payload: LoginIn, request: Request,
         record_attempt(db, payload.phone, request, False, "robot")
         raise HTTPException(403, "Ombi limekataliwa.")
     if is_locked(db, payload.phone):
-        record_attempt(db, payload.phone, request, False, "imefungwa")
+        record_attempt(db, payload.phone, request, False, "Amefungwa dakika 15")
         raise HTTPException(429, "Jaribu tena baada ya dakika 15.")
-    member = db.query(Member).filter(
+        member = db.query(Member).filter(
         Member.phone == payload.phone).first()
-            if not member:
+    if not member:
         record_attempt(db, payload.phone, request, False, "Namba haipo")
         raise HTTPException(401, "Namba au PIN si sahihi.")
     if not check_pin(payload.pin, member.pin_hash):
         record_attempt(db, payload.phone, request, False, "PIN imekosewa")
         raise HTTPException(401, "Namba au PIN si sahihi.")
-    record_attempt(db, payload.phone, request, True, "ok")
+        record_attempt(db, payload.phone, request, True, "Ameingia")
     return {"token": make_token(member.id), "member_id": member.id,
             "group_id": member.group_id, "role": member.role,
             "full_name": member.full_name}
-
 @app.get("/login-attempts")
 def login_attempts(actor=Depends(require_roles([RoleEnum.admin])),
                    db: Session = Depends(get_db)):

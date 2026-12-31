@@ -246,6 +246,9 @@ def is_locked(db, phone):
     return q.count() >= MAX_FAILED
 
 app = FastAPI(title="Mfuko wa Kikundi API", version="0.3.0")
+@app.exception_handler(Exception)
+async def debug_error(request, exc):
+    return JSONResponse(status_code=500, content={"error": type(exc).__name__, "detail": str(exc)})
 
 @app.post("/groups")
 def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
